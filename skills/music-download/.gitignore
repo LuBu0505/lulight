@@ -1,0 +1,8 @@
+# 运行时产物与凭据不入库
+scripts/__pycache__/
+scripts/*.pyc
+cookies*.txt
+*.log
+out/
+_trash/
+_bili_dl/
