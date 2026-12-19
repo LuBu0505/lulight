@@ -1,0 +1,93 @@
+# 博客同步工具配置文件
+
+# 博客园源配置（公开博文无需账号密码，直接抓取）
+cnblogs:
+  blog_name: "lulight"  # 博客园用户名（从URL路径中提取）
+
+# Chrome收藏夹配置
+bookmarks:
+  # Chrome收藏夹文件路径（自动从中读取Blog文件夹的7平台写博客URL）
+  file_path: ""  # 可选：Chrome 收藏夹 Bookmarks 绝对路径；留空则跳过收藏夹读取
+  folder_name: "Blog"  # 收藏夹中存放博客平台URL的文件夹名
+
+# GitHub 配置（仅GitHub Pages需要Token）
+github:
+  repo: ""                 # GitHub Pages 仓库，格式: username/repo
+  token: ""                # GitHub Personal Access Token（仅GitHub发布时需要）
+  branch: "main"           # 推送分支
+  path: "posts"            # 文章存放路径
+
+# 浏览器配置
+browser:
+  # 持久化浏览器数据目录（保存登录态，下次运行自动复用）
+  data_dir: "browser_data"
+  # Chrome profile名称（复制cookie来源，默认Default）
+  # 如果你有多个Chrome账户，可改为 Profile 1, Profile 2 等
+  chrome_profile: "Default"
+  headless: false
+  timeout: 30
+
+# 同步选项
+sync:
+  # 默认同步为草稿（安全策略，避免误发布）
+  draft_mode: true
+  # 是否自动上传图片到各平台图床
+  upload_images: true
+
+# Harness 配置（命令行 python -m blogsync）
+harness:
+  platforms: [zhihu, 51cto, jianshu, aliyun, xingqiu, wechat]  # 已实战跑通的平台（含知识星球、微信公众号）
+  mode: "draft"                     # draft=只存草稿/填写；publish=直接发布
+  state_file: "outputs/harness/state.json"       # 幂等状态账本
+  article_dir: "outputs/harness/articles"        # canonical 文章
+  report_dir: "outputs/harness/reports"          # 每次运行的报告与日志
+  per_platform_timeout: 1800        # 单平台超时（秒）
+  login_wait: 900                   # 等待人工登录（秒）
+  retry: 0                          # 预留：失败重试次数
+  llm:
+    enabled: false                  # 打开后需设置下方环境变量名对应的 API Key
+    base_url: "https://api.openai.com/v1"
+    model: "gpt-4o-mini"
+    api_key_env: "OPENAI_API_KEY"   # 只从环境变量读取，不写入配置文件
+    timeout: 30
+    title_max_len: 100
+    abstract_max_len: 200
+
+# 平台开关（控制哪些平台参与同步）
+# write_url 字段为空时将从Chrome收藏夹Blog文件夹自动读取
+platforms:
+  zhihu: true       # 知乎
+  jianshu: true     # 简书
+  51cto: true       # 51CTO
+  github: true      # GitHub Pages
+  wechat: true      # 微信公众号
+  aliyun: true      # 阿里云开发者社区
+  csdn: true        # CSDN
+
+# 博文分身 Agent（每晚 21:00 自动扫描并同步）
+agent:
+  max_pages: 2                       # 每次扫描博客园列表页数
+  limit: 1                           # 每晚最多处理几篇新文章
+  mode: "publish"                    # publish=审校通过后自动发布；draft=只存草稿
+  login_wait: 900                    # 单平台等待人工登录/卡点秒数
+  timeout: 1800                      # 单平台发布进程超时秒数
+  parallel: 8                        # 并行发布平台数（每个平台独立 profile）
+  seen_file: "outputs/agent/seen.json"
+  pending_file: "outputs/agent/pending.json"   # 跨运行重试队列
+  run_dir: "outputs/agent/runs"
+  profile_dir: "outputs/agent/profiles"
+  preflight: true                    # 发布前检查 8 平台登录态
+  retry:
+    max_attempts: 2                  # 单轮内最多尝试 2 次；其余留到下一轮按退避重试
+    base_delay: 60                   # 退避基数（秒）
+    max_delay: 900                   # 退避上限（秒）
+    jitter: 0.2                      # 随机抖动，避免多平台同频重试
+    lock_ttl: 3600                   # 运行锁过期时间（秒），防止崩溃后永久占用
+    verify_after: 45                 # 模糊状态复核前的等待秒数（保留字段）
+    verify_attempts: 2               # 异步复核次数
+    verify_interval: 30              # 复核间隔秒数
+  comment:
+    enabled: true                    # 发布后尝试把 AI 评价发为评论
+    platforms: [zhihu, jianshu, 51cto, csdn, aliyun, xingqiu]
+    timeout: 120
+

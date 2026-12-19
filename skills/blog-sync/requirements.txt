@@ -1,0 +1,11 @@
+playwright>=1.40.0
+mistune>=3.0.0
+python-frontmatter>=1.0.0
+beautifulsoup4>=4.12.0
+lxml>=5.0.0
+html2text>=2024.2.26
+requests>=2.31.0
+Pillow>=10.0.0
+pyyaml>=6.0
+rich>=13.0.0
+click>=8.1.0
