@@ -1,13 +1,13 @@
 ---
 name: gongzhonghao_skill
-version: 1.1.0
+version: 1.2.0
 description: 把博客园(cnblogs)文章的标题与正文抓取下来，清洗成微信公众号可接受的「内联 CSS HTML」，复用本机浏览器登录态发布到微信公众号图文编辑器（mp.weixin.qq.com），自动完成标题同步、正文粘贴、外链图转存微信图床、封面设置与发表。核心解决三个难点：微信编辑器是 ProseMirror 受控编辑器（不是 UEditor iframe）、正文外链图需转存 mmbiz 图床、发表要求必填封面（从正文选择）。未登录时打开浏览器展示二维码等待人工扫码。用于用户要求把博客园文章发布/同步到微信公众号、公众号/gongzhonghao/微信发文、mp.weixin.qq.com 图文编辑的场景。
 author: WorkBuddy
 agent_created: true
 tags: [wechat, gongzhonghao, mp-weixin, cnblogs, publish, playwright, prosemirror, browser-automation]
 ---
 
-# 博客园 → 微信公众号发布 Skill (v1.1)
+# 博客园 → 微信公众号发布 Skill (v1.2)
 
 把博客园公开博文的**标题 + 正文 + 图片**发布到微信公众号图文编辑器，自动设封面并发表。
 不需要账号密码：博客园公开抓取；微信复用工作区 `browser_data_wechat` 登录态；未登录时打开可见浏览器，
@@ -21,7 +21,7 @@ tags: [wechat, gongzhonghao, mp-weixin, cnblogs, publish, playwright, prosemirro
 
 ```bash
 cd C:/MyHomework/Study/Sync-blog
-PY="C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/python.exe"
+PY="<带 yaml/bs4/playwright 的 Python 解释器>"
 
 # 首次：完成扫码登录，并把「可用编辑器 URL + token」写入 outputs/wechat/editor_url.json
 PYTHONUTF8=1 $PY tools/wechat_probe.py --wait-login 900
@@ -61,8 +61,9 @@ PYTHONUTF8=1 $PY -m blogsync sync "<URL>" --platforms wechat --mode draft --dry-
 
 | 文件 | 职责 |
 |------|------|
-| `tools/wechat_sync.py` | 发布器 v1.0：抓取 → 内联 CSS 清洗 → 标题同步 → 正文 paste → 外链图转存校验 → 封面（从正文选择）→ 闸门 → 发表 → 成功判定 → 账本 |
-| `tools/wechat_clean.py` | 微信格式引擎 v1.1：全部样式内联、GIF 转提示、代码块逐行 `<p>`（浅底深字 + `text-align:left`）、表格边框内联、**正文所有块级元素统一 `text-align:left`（v1.1 新增）**、图片居中；含 `fit_title` 64 字语义截断 |
+| `tools/wechat_sync.py` | 发布器 v1.2：抓取 → 内联 CSS 清洗 → 标题同步 → 正文 paste → 外链图转存校验 → 封面（从正文选择）→ 闸门（含**代码块样式收敛校验**）→ 发表 → 成功判定 → 账本 |
+| `tools/wechat_clean.py` | 微信格式引擎 v1.2：全部样式内联、GIF 转提示、代码块逐行 `<p>`（浅底深字 + `text-align:left`）、表格边框内联、正文所有块级元素统一 `text-align:left`、图片居中、**代码块结束处插入样式收敛锚点（v1.2 修复严重格式 bug）**；含 `fit_title` 64 字语义截断 |
+| `tools/wechat_code_leak_test.py` | 离线回归测试：验证代码块后有收敛锚点、代码行保留等宽样式、分块边界不以代码块结尾（不启动浏览器） |
 | `tools/wechat_probe.py` | DOM 探针：检测登录态、截图二维码等待扫码、登录后用新 token 重开编辑页、dump 主文档与 iframe、写 `editor_url.json` |
 | `tools/wechat_interact_probe.py` | 交互探针：验证标题 `textarea#title` 同步、正文 paste 结构保留、外链图自动转存、图片/封面菜单入口（只读，不发表） |
 | `tools/wechat_cover_probe.py` | 封面流程探针：菜单 → 从正文选择 → 选缩略图 → 下一步 → 裁剪页「确认」，逐步骤 dump |
@@ -99,7 +100,7 @@ PYTHONUTF8=1 $PY -m blogsync sync "<URL>" --platforms wechat --mode draft --dry-
    URL 里新的 `token` 重建编辑页。
 5. 标题：点可见 ProseMirror → `Ctrl+A`/`Backspace` → `keyboard.insert_text(title)` →
    校验 `textarea#title` 完全一致（不一致直接终止）。
-6. 正文：定位正文 ProseMirror 索引 → dispatch `ClipboardEvent('paste')` 写入 `text/html`。
+6. 正文：定位正文 ProseMirror 索引 → 按顶层块拆 ≤2500 字符分段 → 逐段 dispatch `ClipboardEvent('paste')` 写入 `text/html`；**每段粘贴后用 `ENSURE_END_JS` 显式把选区重建到正文编辑器末尾，末尾是代码块容器时先插入样式收敛锚点**（绝不能沿用粘贴后的选区，否则光标停在代码框内，下一段正文会被塞进代码框）→ 用 `CODE_LEAK_JS` 校验代码框内无正文块级内容。
 7. **外链图转存**：粘贴后微信会自动把博客园图抓取并转存到 `mmbiz.qlogo.cn`，通常 2-4 秒完成；
    `wait_image_transfer()` 轮询直到所有 `img[src]` 都命中 `mmbiz/qpic/qlogo`，并校验图片数量。
 8. **封面**：真实点击 `span.js_share_type_none_image` → 立即 DOM click 可见的
@@ -141,6 +142,15 @@ PYTHONUTF8=1 $PY -m blogsync sync "<URL>" --platforms wechat --mode draft --dry-
 17. **登录态可能在发布中途二次失效**：集中认证通过也可能在发布时遇到「请重新登录」。用 `tools/wechat_login.py` 独立扫码，它会写回**正确的 appmsg 编辑器 URL**（不是 home 首页——写错 home 会导致 wechat_sync 打不开 ProseMirror）。发表后若登录态失效无法 wechat_check，务必重新登录核对「已发表」列表，避免重复发表。
 18. **发表是两层对话框 + 可能的管理员扫码验证（2026-12-12 /p/23950792）**：点 `#js_send button.mass_send` 后弹第一层「发表」对话框（群发通知/定时发表，主按钮文本「发表」），点它后又弹第二层「已开启群发通知…继续发表 / 取消」（主按钮文本「**继续发表**」）。两层都要点。之后可能弹「微信验证」二维码弹窗——**「扫码后，请联系管理员进行验证」，管理员/运营者微信扫码，非管理员扫码需管理员确认**，属必须人工完成的环节，脚本不能代劳。点完两层对话框后若文章未发表且出现该二维码，让用户扫码即可。`handle_publish_dialogs()` 按钮列表已含「继续发表」并按可见性精确点击。发表后务必用 `wechat_check.py` 核对「发表记录」而非只看 URL（URL 停在 `appmsg_edit&reprint_confirm=0` 不代表成功）。
 19. **保活模式（用户要求"窗口停着等我回来扫码"时用，2026-12-16 /p/23993968）**：`--publish-timeout <秒数>` 设很大（如 `14400`=4h），`handle_publish_dialogs()` 和 `wait_published()` 都用该超时，窗口保持打开不关闭。检测到「微信验证」扫码弹窗时会在页面顶部注入红色 fixed 横幅（`z-index` 最大）提示用户扫码，脚本停止点按钮、持续轮询成功页；用户扫码验证成功后自动写报告登记链接。作者用 `--author "路灯"`（≤8字）填 `input#author`。保活期间独占 `browser_data_wechat`，不与其他平台冲突。
+20. **【严重】代码块之后的正文被包进代码里（2026-12-24 /p/24026796 实战，v1.2 修复，务必遵守）**：
+    - 现象：已发表文章 `https://mp.weixin.qq.com/s/WRW4A-dt8kvrrwIdaDunrQ` 中，`#js_content` 里 `section[style*="#f6f8fa"]` 代码灰框内含 47 个子元素——前 45 个是代码行，之后 `<h2>5. Azure Bot Service 与其他产品的区别`、`<table>`、`<h2>6. 从 Azure 产品线理解它的定位` 等**全部正文被塞进代码框**，呈现灰底、窄列竖排、表格被压成竖条。博客园原文 `https://www.cnblogs.com/lulight/p/24026796` 中这些块都在代码块之外。
+    - 根因：`split_html_chunks()` 把 22037 字符 HTML 拆成 9 段，chunk6（6977 字符）恰好是整段代码框，chunk7-9 是后续正文；旧 `paste_body()` 每段粘贴后沿用当前选区 `sel.getRangeAt(0).cloneRange().collapse(false)`，光标停在代码框内最后一行 `<p>`，后续分段全部插入代码框内部，样式不收敛。此外 `clean()` 步骤 4 会把步骤 2 生成的代码行 `<p>` 的等宽 `PRE_LINE` 无条件覆盖成正文 `P`。
+    - 修复（三层，缺一不可）：
+      1. `wechat_clean.py`：代码行打 `CODE_LINE_FLAG` 并在步骤 4 跳过，保留等宽字体；`PRE_BOX` 补齐字体/颜色/对齐/`white-space`/`word-break` 重置；新增 `RESET_P` 收敛锚点，步骤 7 给每个顶层代码块容器之后插入一个把字体、底色、换行规则全部重置回正文的普通 `<p>`。
+      2. `wechat_sync.py`：`ENSURE_END_JS` 显式 `createRange()` + `selectNodeContents(el)` + `collapse(false)` 重建选区到正文末尾，末尾仍是代码块容器时插入收敛锚点；`split_html_chunks` 后处理给以代码块结尾的片段追加锚点；新增 `CODE_LEAK_JS` 校验代码框内是否出现 `h1-h6/table/ul/ol/blockquote/img/section/div`。
+      3. 闸门：`code_style_leak` 命中即 `status="code_style_leak"`、退出码 9，**绝不发表坏格式文章**；`report.json` 的 `paste.code_leak` 记录 boxes/leaks/warnings。
+    - 回归：`PYTHONUTF8=1 $PY tools/wechat_code_leak_test.py`（离线，检查两篇文章的锚点、等宽样式、分块边界）；发布前用 `--fill-only` 截图 `02_filled.png` 人工对比代码块之后的正文是否在灰框外。
+21. **「已发表」不是成功信号 / 编辑页残留不得写账本（2026-12-24 /p/24070368 实战）**：`handle_publish_dialogs()` 与 `wait_published()` 旧判据含宽松的 `已发表`，而这是发表记录页的菜单文案；点发表后若卡在「微信验证」管理员扫码，页面仍停在 `appmsg_edit&appmsgid=...`，脚本会误判 `status=published` 并把未发表的文章写进 `published.json` 幂等账本，导致后续永远幂等跳过、不再补发。修复：成功判据只认 `发表成功|发布成功` 或 URL 含 `appmsgpublish`/`sub=list`；若 `ok` 但无 `article_link` 且 `final_url` 含 `appmsg_edit`，降级为 `unknown` 冻结、不写账本，必跑 `tools/wechat_check.py --title` 只读核对。遇到「微信验证」二维码用 `--publish-timeout 1800` 保活模式，窗口保留等管理员扫码，脚本注入红色横幅提示，扫码成功后自动继续。
 
 ## 产出文件
 
@@ -163,3 +173,8 @@ outputs/wechat/check_result.json        发表记录/草稿箱核对结果
 |--------|------------|------|
 | `/p/23909790` 【Azure Service Bus】Java SDK 使用 PeekLock 模式时，如何避免高并发导致的 SNAT 端口耗尽？ | `https://mp.weixin.qq.com/s/lsL51wVkvcjNhRYIGTpqEA` | **v1.0 首发**：标题 65→64 字（仅去末尾问号）、正文 3218 字、1 图 2s 转存 mmbiz、1 表格、1 段 Java 代码块（浅底深字可读）、封面「从正文选择」成功；发表后页面直接导航，脚本初版误报 error，经「发表记录」核对确认已发表并已修复该场景 |
 | `/p/23950792` App Service for Windows CVE-2026-142748 核验修复 | （appmsgid=504199098，待扫码核对） | 2026-12-12，标题 76→59 字、正文 2864 字、4 图转存 mmbiz、1 表格、封面成功；**发现并修复复杂表格内联 style 导致 paste 整段丢弃的 bug**（去 style + ≤2500 分段粘贴）；点发表后 URL 变 `appmsg_edit&appmsgid=...`，随后登录态失效无法核对是否真已发表，需重新扫码核对防重复 |
+| `/p/24060308` 【Azure 服务】什么是 Azure Resource Manager？ | `https://mp.weixin.qq.com/s/T5OiOrDMGs-JkniEF6iQ6g` | 2026-12-23，会话过期需扫码，等待 207s 人工扫码后自动继续；封面从正文选择成功；点发表后导航到 home 页致 `article_link=""`，用 `tools/wechat_check.py --title "Azure Resource Manager"` 只读核对「发表记录」确认已发表并取直链、草稿箱无残留，**避免误判重复发布** |
+| `/p/24026796` 【Azure 服务】什么是 Azure Bot Service？ | `https://mp.weixin.qq.com/s/WRW4A-dt8kvrrwIdaDunrQ` | **格式缺陷样本（关键坑 20）**：2026-12-24 用户反馈代码块之后的正文被包进代码灰框；与博客园原文 DOM 对比定位到分段粘贴光标停在代码框内，v1.2 修复后以 `/p/24070368` 复验 |
+| `/p/24070368` 【Azure 服务】什么是 Azure Bicep？ | 发表记录「今天 21:49 审核中」，临时链接 `mp.weixin.qq.com/s?__biz=...&tempkey=...` | 2026-12-24 v1.2 修复后单平台复验：`boxes=2 leaks=0 warnings=0`，`--fill-only` 截图确认两个代码框之后的标题/正文/列表均在灰框外；封面、1 图转存正常。发表遇「微信验证」管理员扫码，保活窗口被关闭 exit 8，**用 `wechat_check.py` 只读核对确认已提交（审核中）**，未重发；草稿箱留 2 份 Bicep 草稿待人工清理 |
+
+**2026-12-23 实战规则**：扫码登录等待一开始就要即时输出「等待用户手动完成验证：请在浏览器窗口扫码登录公众号后台，最长 N 秒，登录成功后脚本自动继续」，不要静默等待或等最终报告才提示；发表后若无文章直链，必须走 `wechat_check.py` 只读复核。

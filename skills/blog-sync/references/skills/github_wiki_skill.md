@@ -17,7 +17,7 @@ description: 把博客园(cnblogs)文章的标题与正文自动发布到 GitHub
 
 | 项目 | 值 |
 |---|---|
-| 运行解释器 | `C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/python.exe`（默认 python 没有 yaml/bs4/playwright） |
+| 运行解释器 | `<带 yaml/bs4/playwright 的 Python 解释器>`（默认 python 没有 yaml/bs4/playwright） |
 | 脚本目录 | `C:/MyHomework/Study/Sync-blog/tools/` |
 | 主脚本 | `tools/github_sync.py`（发布器）、`tools/github_clean.py`（格式引擎）、`tools/github_probe.py`（DOM 探针） |
 | 依赖脚本 | `tools/fetch_cnblogs.py`（抓取博客园）、`tools/_blogsync_input.py`（canonical article.json 桥接，可选） |
@@ -29,7 +29,7 @@ description: 把博客园(cnblogs)文章的标题与正文自动发布到 GitHub
 
 ```bash
 cd "C:/MyHomework/Study/Sync-blog"
-PYTHONUTF8=1 "C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/python.exe" tools/github_probe.py --wait-login 900
+PYTHONUTF8=1 "$PY" tools/github_probe.py --wait-login 900
 ```
 
 `--wait-login 0` = 只快速探测，不等待人工登录。
@@ -38,7 +38,7 @@ PYTHONUTF8=1 "C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/pyt
 
 ```bash
 cd "C:/MyHomework/Study/Sync-blog"
-PYTHONUTF8=1 "C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/python.exe" \
+PYTHONUTF8=1 "$PY" \
   tools/github_sync.py "https://www.cnblogs.com/lulight/p/23909790"
 ```
 

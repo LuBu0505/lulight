@@ -19,7 +19,7 @@ tags: [jianshu, cnblogs, markdown, publish, playwright, browser-automation, imag
 
 ```bash
 cd C:/MyHomework/Study/Sync-blog
-PY="C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/python.exe"
+PY="<带 yaml/bs4/playwright 的 Python 解释器>"
 
 # 正式发布（默认覆盖writer指定的笔记）
 PYTHONUTF8=1 $PY tools/jianshu_sync.py "https://www.cnblogs.com/lulight/p/<文章ID>"

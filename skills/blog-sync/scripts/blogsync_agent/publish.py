@@ -38,7 +38,9 @@ def build_command(platform: str, article: dict, agent_cfg: dict) -> list[str]:
     if platform == "jianshu":
         cmd.append("--new")
     if meta.get("login_wait"):
-        cmd += ["--login-wait", str(int(agent_cfg.get("login_wait", 900)))]
+        # 认证不通过的平台可用环境变量 BLOGSYNC_LOGIN_WAIT 覆盖等待时长（如人工登录 10 分钟）
+        wait = os.environ.get("BLOGSYNC_LOGIN_WAIT") or agent_cfg.get("login_wait", 900)
+        cmd += ["--login-wait", str(int(wait))]
     return cmd
 
 

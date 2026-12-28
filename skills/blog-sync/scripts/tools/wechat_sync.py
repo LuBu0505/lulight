@@ -40,7 +40,7 @@ sys.path.insert(0, str(ROOT))
 
 from _blogsync_input import canonical_for  # noqa: E402
 from fetch_cnblogs import article_id, extract_body, extract_title, fetch, sanitize  # noqa: E402
-from wechat_clean import clean, fit_title, html_to_text, img_urls  # noqa: E402
+from wechat_clean import CODE_BOX_MARK, RESET_P, clean, fit_title, html_to_text, img_urls  # noqa: E402
 
 DEFAULT_PROFILE = str(ROOT / "browser_data_wechat")
 EDITOR_URL_FILE = ROOT / "outputs" / "wechat" / "editor_url.json"
@@ -93,6 +93,64 @@ BODY_INDEX_JS = r"""() => {
     const els = [...document.querySelectorAll('div.ProseMirror[contenteditable="true"]')];
     const i = els.findIndex(e => e.querySelector('.editor_content_placeholder'));
     return i >= 0 ? i : (els.length > 1 ? 1 : 0);
+}"""
+
+# 分段粘贴后修复光标（2026-12-24 修复代码块样式不收敛的关键）：
+# 旧实现沿用粘贴后的选区 sel.getRangeAt(0).cloneRange().collapse(false)，光标会停在刚粘贴的
+# 代码框内部最后一行 <p>，导致下一段正文被插进代码框。此处显式把选区重建到整个正文编辑器末尾，
+# 并在末尾仍是代码块容器时插入一个「样式收敛锚点」普通段落，保证下一段从代码框外开始。
+ENSURE_END_JS = r"""([idx, anchorHtml, mark]) => {
+    const els = [...document.querySelectorAll('div.ProseMirror[contenteditable="true"]')];
+    const el = els[idx];
+    if (!el) return 'no-body';
+    const isBox = (n) => {
+        if (!n || n.nodeType !== 1) return false;
+        if ((n.getAttribute('style') || '').includes(mark)) return true;
+        return [...n.querySelectorAll('[style]')].some(x => (x.getAttribute('style') || '').includes(mark));
+    };
+    let added = 0;
+    let last = el.lastElementChild;
+    if (last && isBox(last)) {
+        const t = document.createElement('div');
+        t.innerHTML = anchorHtml;
+        const p = t.firstElementChild;
+        if (p) { last.after(p); last = p; added = 1; }
+    }
+    el.focus();
+    const sel = window.getSelection();
+    if (!sel) return 'no-selection';
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return 'anchor=' + added;
+}"""
+
+# 发布前校验：代码框内不得出现正文块级内容（h1-h6/table/ul/ol/blockquote/img）。
+# 这是「代码之后的正文被包进代码里」的程序化判据，命中即终止发表，绝不发坏格式文章。
+CODE_LEAK_JS = r"""(mark) => {
+    const pms = [...document.querySelectorAll('div.ProseMirror[contenteditable="true"]')];
+    const b = pms.find(e => e.querySelector('.editor_content_placeholder')) || pms[1] || pms[0];
+    if (!b) return {ok: false, boxes: 0, leaks: ['no-body'], warnings: []};
+    const boxes = [...b.querySelectorAll('[style]')]
+        .filter(x => (x.getAttribute('style') || '').includes(mark));
+    const leaks = [], warnings = [];
+    for (const box of boxes) {
+        for (const c of box.children) {
+            if (c.nodeType !== 1) continue;
+            const tag = c.tagName.toLowerCase();
+            const txt = (c.textContent || '').trim().slice(0, 40);
+            if (/^(h[1-6]|table|ul|ol|blockquote|img|section|div)$/.test(tag)) {
+                leaks.push('<' + tag + '> ' + txt);
+            } else if (tag === 'p' && !/monospace|Courier|Consolas/.test(c.getAttribute('style') || '')) {
+                warnings.push('<p> ' + txt);
+            }
+        }
+    }
+    return {ok: leaks.length === 0, boxes: boxes.length,
+            leaks: leaks.slice(0, 10), leakCount: leaks.length,
+            warnings: warnings.slice(0, 6), warningCount: warnings.length};
 }"""
 
 
@@ -176,7 +234,7 @@ def is_login_page(page) -> bool:
         return True
     try:
         return page.evaluate(
-            """() => /扫码登录|微信扫一扫|扫描二维码登录|登录微信公众平台/
+            """() => /扫码登录|微信扫一扫|扫描二维码登录|登录微信公众平台|请重新登录|请重新登陆/
                 .test((document.body ? document.body.innerText : '').slice(0, 800))"""
         )
     except Exception:
@@ -236,7 +294,26 @@ def fill_optional(page, author: str, digest: str) -> None:
             print(f"  [摘要填写失败] {exc}", flush=True)
 
 
-def paste_body(page, body_html: str) -> None:
+RESET_ANCHOR_HTML = f'<p style="{RESET_P}">&nbsp;</p>'
+
+
+def _ends_with_code_box(chunk: str) -> bool:
+    """判断片段最后一个顶层块是否为代码块容器（含 style 标记）。"""
+    from bs4 import BeautifulSoup
+    try:
+        soup = BeautifulSoup(chunk, "lxml")
+        kids = [c for c in (soup.body or soup).children if getattr(c, "name", None)]
+        if not kids:
+            return False
+        last = kids[-1]
+        if CODE_BOX_MARK in (last.get("style", "") or ""):
+            return True
+        return any(CODE_BOX_MARK in (c.get("style", "") or "") for c in last.find_all(True))
+    except Exception:
+        return CODE_BOX_MARK in chunk[-800:]
+
+
+def paste_body(page, body_html: str) -> dict:
     idx = page.evaluate(BODY_INDEX_JS)
     # 微信 ProseMirror 对带长内联 style 的 <table> 粘贴会整段丢弃（只剩占位符）。
     # 去掉表格及其单元格的 style 后再粘贴，表格结构保留，微信自动套用样式。
@@ -247,30 +324,27 @@ def paste_body(page, body_html: str) -> None:
         flags=re.I,
     )
     chunks = split_html_chunks(body_html, max_len=2500)
+    # 以代码块结尾的片段追加收敛锚点，避免下一段粘贴时从代码框内部开始
+    chunks = [c + (RESET_ANCHOR_HTML if _ends_with_code_box(c) else "") for c in chunks]
     if len(chunks) <= 1:
         page.evaluate(PASTE_JS, [idx, body_html])
         page.wait_for_timeout(2500)
-        return
-    print(f"  [分段粘贴] HTML {len(body_html)} 字符拆为 {len(chunks)} 段", flush=True)
-    for i, chunk in enumerate(chunks, 1):
-        page.evaluate(PASTE_JS, [idx, chunk])
-        page.wait_for_timeout(800)
-        # 每段粘贴后把光标移到正文末尾，下一段追加在后面（不清空内容）
-        page.evaluate(
-            """([idx]) => {
-                const els = [...document.querySelectorAll('div.ProseMirror[contenteditable="true"]')];
-                const el = els[idx]; if (!el) return;
-                el.focus();
-                const sel = window.getSelection();
-                if (!sel.rangeCount) return;
-                const range = sel.getRangeAt(0).cloneRange();
-                range.collapse(false);
-                sel.removeAllRanges();
-                sel.addRange(range);
-            }""",
-            [idx],
-        )
-    page.wait_for_timeout(2000)
+    else:
+        print(f"  [分段粘贴] HTML {len(body_html)} 字符拆为 {len(chunks)} 段", flush=True)
+        for i, chunk in enumerate(chunks, 1):
+            page.evaluate(PASTE_JS, [idx, chunk])
+            page.wait_for_timeout(800)
+            # 关键修复：显式重建选区到正文编辑器末尾；若末尾仍是代码框，先插收敛锚点。
+            # 不能沿用粘贴后的选区（会停在代码框内最后一行，导致后续正文被包进代码里）。
+            page.evaluate(ENSURE_END_JS, [idx, RESET_ANCHOR_HTML, CODE_BOX_MARK])
+        page.wait_for_timeout(2000)
+    # 代码块样式收敛的程序化校验
+    leak = page.evaluate(CODE_LEAK_JS, CODE_BOX_MARK)
+    print(f"  [代码收敛校验] boxes={leak['boxes']} leaks={leak['leakCount']} "
+          f"warnings={leak['warningCount']} ok={leak['ok']}", flush=True)
+    if not leak["ok"]:
+        print(f"  [代码收敛校验] 泄漏内容: {leak['leaks']}", flush=True)
+    return {"chunks": len(chunks), "code_leak": leak}
 
 
 def split_html_chunks(html: str, max_len: int = 8000) -> list[str]:
@@ -513,7 +587,9 @@ def handle_publish_dialogs(page, seconds: int) -> list[str]:
             actions.append(f"clicked:{clicked}")
             page.wait_for_timeout(1800)
         tail = info["tail"]
-        if re.search(r"发表成功|发布成功|已发表", tail) or "appmsgpublish" in (page.url or ""):
+        # 「已发表」是发表记录页的菜单文案，不能当成功信号（会让停在编辑页的草稿被误判为已发表）
+        if re.search(r"发表成功|发布成功", tail) or "appmsgpublish" in (page.url or "") \
+                or "sub=list" in (page.url or ""):
             actions.append("success_detected")
             break
         if not info["texts"] and not clicked:
@@ -529,7 +605,7 @@ def wait_published(page, timeout: int = 120) -> tuple[bool, str]:
         try:
             url = page.url or ""
             text = page.evaluate("() => (document.body ? document.body.innerText : '').slice(-1500)")
-            if re.search(r"发表成功|发布成功|已发表", text):
+            if re.search(r"发表成功|发布成功", text):
                 return True, url
             if "appmsgpublish" in url or "sub=list" in url:
                 return True, url
@@ -632,7 +708,8 @@ def main() -> int:
             page.wait_for_timeout(800)
 
             # --- 正文 paste ---
-            paste_body(page, data["body_html"])
+            paste_info = paste_body(page, data["body_html"])
+            report["paste"] = paste_info
 
             # --- 外链图自动转存微信图床 ---
             transfer = {"skipped": True}
@@ -663,6 +740,14 @@ def main() -> int:
             print(f"STATE: title={state['titleTextarea']!r} bodyLen={state['bodyTextLen']} "
                   f"images={state['bodyImageCount']} cover={state['coverHasMmbiz']} "
                   f"publishDisabled={state['publishDisabled']}", flush=True)
+
+            # 代码块样式收敛闸门（2026-12-24）：代码之后的正文若被包进代码框，绝不发表。
+            leak = paste_info.get("code_leak") or {}
+            if not leak.get("ok", True):
+                report["status"] = "code_style_leak"
+                (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+                print(f"FAIL: 代码块样式未收敛，代码框内出现正文块 {leak.get('leaks')}，终止不发表。", flush=True)
+                return 9
 
             if state["titleTextarea"] != data["title_used"]:
                 report["status"] = "title_mismatch"
@@ -722,6 +807,11 @@ def main() -> int:
                     article_link = ""
             report["final_url"] = final_url
             report["article_link"] = article_link
+            # 仍停在编辑页且无文章直链 → 按 unknown 冻结，绝不写账本（防幂等账本误记导致永远不补发）
+            if ok and not article_link and "appmsg_edit" in (final_url or ""):
+                ok = False
+                print("WARN: 发表后仍停在编辑页且无文章直链，按 unknown 冻结；"
+                      "请用 tools/wechat_check.py 只读核对后再决定，禁止直接重发。", flush=True)
             report["status"] = "published" if ok else "unknown"
             report["console_errors"] = errors[:20]
             report["published_at"] = time.strftime("%Y-%m-%d %H:%M:%S")

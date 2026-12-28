@@ -1,7 +1,7 @@
 ---
 name: blog-sync-all
-version: 1.0.0
-description: 八平台博客同步统一入口。当用户说“同步博客”“博客同步”“把文章同步到所有平台”“一键同步博客”“sync blog”时触发——这表示对 51CTO、阿里云开发者、CSDN、GitHub Wiki、微信公众号、简书、知识星球、知乎 8 个平台依次执行三段式流程：①先逐一验证每个平台能否正常登录，未登录则停下来提示人工登录（扫码/2FA/滑块）；②逐一转换内容并填充校验，确认标题、正文、代码块、表格、图片都正确；③校验通过即发布，若发布步骤需要人工操作则等待用户完成后再继续。任一平台失败不阻断其余平台，最后汇总状态表。
+version: 1.1.0
+description: 八平台博客同步统一入口。当用户说“同步博客”“博客同步”“把文章同步到所有平台”“一键同步博客”“sync blog”，或“执行博文分身 Agent”“运行分身 Agent”时触发——这表示对 51CTO、阿里云开发者、CSDN、GitHub Wiki、微信公众号、简书、知识星球、知乎 8 个平台依次执行三段式流程：①先逐一验证每个平台能否正常登录，未登录则停下来提示人工登录（扫码/2FA/滑块）；②逐一转换内容并填充校验，确认标题、正文、代码块、表格、图片都正确；③校验通过即发布，若发布步骤需要人工操作则等待用户完成后再继续。任一平台失败不阻断其余平台，最后汇总状态表。自动模式（blogsync_agent run）下，认证不通过的平台不跳过、保留浏览器等待人工最长 10 分钟，与其他平台并行不阻塞汇总；预检一完成即逐平台输出登录状态并提示等待用户手动完成验证，不等最终报告。
 author: WorkBuddy
 agent_created: true
 tags: [blog, sync, cnblogs, orchestrator, playwright, all-platforms]
@@ -41,12 +41,13 @@ tags: [blog, sync, cnblogs, orchestrator, playwright, all-platforms]
 | 5 | **人工操作必须等待**：扫码、2FA、滑块、确认弹窗等一律停下等用户，不代填验证码、不代替用户点最终发布 |
 | 6 | **单点失败不中断**：某平台失败记录原因后继续下一个，最后汇总 |
 | 7 | **不碰历史数据**：不删除历史草稿/文章；幂等账本命中默认跳过，除非用户明确说重发 |
+| 8 | **验证阶段即时输出**：登录预检/人工验证状态一检查完就逐平台输出并提示「等待用户手动完成验证」，不得攒到最终报告才披露 |
 
 ## 三、运行环境
 
 ```bash
 cd "C:/MyHomework/Study/Sync-blog"
-PY="C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/python.exe"
+PY="<带 yaml/bs4/playwright 的 Python 解释器>"
 export PYTHONUTF8=1
 ```
 
@@ -91,7 +92,7 @@ export BLOGSYNC_ARTICLE_JSON="<JSON 绝对路径>"
 
 ```bash
 cd "C:/MyHomework/Study/Sync-blog"
-PYTHONUTF8=1 "C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/python.exe" \
+PYTHONUTF8=1 "$PY" \
   -m blogsync probe "<URL>" --no-llm
 ```
 
@@ -113,7 +114,7 @@ PYTHONUTF8=1 "C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/pyt
 处理规则：
 
 1. 未登录时**立刻停下来**，明确告诉用户「现在需要你登录 XX 平台」，说明具体动作（扫码 / 2FA 验证码 / 滑块）。
-2. 浏览器窗口保持打开，等待用户完成；**不要关闭浏览器，不要跳过这个平台**。
+2. 浏览器窗口保持打开，等待用户完成；**不要关闭浏览器，不要跳过这个平台**。等待时长上限 **10 分钟（600 秒）**，由 `agent.manual_login_wait` 控制。
 3. 用户确认完成后，**重跑该平台的预检命令**，通过才继续下一个。
 4. 8 个平台全部通过后，给用户一张登录态矩阵：
 
@@ -182,6 +183,41 @@ PYTHONUTF8=1 "C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/pyt
 
 同时列出：失败平台及原因、需要用户手动处理的平台、跳过的平台（账本命中）及原因。
 
+## 五·补、博文分身 Agent 自动模式：认证不通过必须等待人工
+
+当入口是 `python -m blogsync_agent run`（每晚 21:00 自动任务，或用户说"执行博文分身 Agent"）时，采用以下自动模式规则，与上面人工签核的 Phase 1-4 不同：
+
+1. **认证不通过 ≠ 跳过**：预检（`auth_check.py`）发现某平台未登录、需扫码、2FA、滑块或会话过期（如微信"请重新登录"）时，**绝不能跳过该平台、绝不能关闭浏览器窗口**。
+2. **保留浏览器等待人工**：该平台照常进入发布流程，各发布脚本内置的 `wait_login` 会打开可见浏览器、检测登录页后等待人工登录/验证，登录成功即自动继续发布。等待时长由 `config/config.yaml` 的 `agent.manual_login_wait` 控制，**默认 600 秒（10 分钟）**；通过环境变量 `BLOGSYNC_LOGIN_WAIT` 下发给各脚本（含知乎 `ensure_login`）。
+3. **并行不阻塞**：需人工登录的平台与其他平台在线程池中并行执行；它等待人工的过程**不影响其他平台的发布**，也**不阻塞结果汇总**——汇总在所有平台结束后统一输出，包含需人工平台的最终状态。
+4. **只等一次**：需人工登录的平台只等待一次，不进入自动重试，避免反复占用 10 分钟窗口。
+5. **不代替验证**：绝不代填验证码、不代替用户扫码/点最终发布；超时未完成按 `login_timeout` 冻结，交由下一轮或单平台脚本补发，不自动重发。
+6. **幂等仍生效**：即使进入发布流程，发布前仍做 SHA1 三重幂等预检；账本命中一律跳过，避免重复发布。
+
+对应实现：`blogsync_agent/orchestrator.py`（失效平台纳入 `eligible`、env 下发等待时长）、`blogsync_agent/publish.py`（`build_command` 读 `BLOGSYNC_LOGIN_WAIT`）、`tools/zhihu_publish.py`（`ensure_login` 读同一变量）。
+
+### 验证阶段即时输出规范（强制，2026-12-23）
+
+**不要等最终报告才输出每个平台的登录状态。** 检查完成即输出，且必须包含明确的「等待用户手动完成验证」提示文字：
+
+1. **预检完成立刻输出登录态矩阵**：逐平台输出 `[平台] OK / 需人工登录 <detail>`，紧接着输出一行汇总（如 `>>> 需要人工登录：51CTO, 微信公众号, 阿里云`）和明确的行动提示：
+   - 「请在弹出的可见浏览器窗口中**手动完成登录/验证**（扫码 / 2FA / 滑块 / 短信），脚本会等待并自动继续发布，最长 600 秒。」
+   - 「等待用户手动完成验证」这句话不能省略，用户看到预检输出就该知道要动手，而不是等到 10 分钟后的最终报告。
+2. **进入发布等待时再次即时提示**：某平台实际调用 `wait_login` / 检测到登录页或滑块时，立刻单独输出「XX 平台等待用户手动完成验证（扫码/2FA/滑块），浏览器窗口保持打开，最长 N 秒；完成后自动继续」，不要静默轮询。
+3. **登录成功/人工验证通过即时播报**：输出 `[平台] 登录成功 / 人工验证完成，继续发布`，让用户不必猜测窗口状态。
+4. **最终报告只做汇总**：Phase 4 / `run.md` 汇总所有平台的最终状态；它不替代上面的阶段即时输出。
+5. **不阻塞其他平台与汇总**：以上输出和人工等待都与其余平台并行，不因某个平台等待人工而推迟汇总结构，但汇总仍在全部平台结束后统一给出。
+
+### 2026-12-23 实战问题归纳与对策
+
+| 问题 | 现象 / 根因 | 对策（已写入规则或代码） |
+|---|---|---|
+| 51CTO 等待登录时崩溃 | 登录跳转瞬间 `page.evaluate(DETECT_JS)` 报 `Execution context was destroyed, most likely because of a navigation`，`wait_for_login` 直接 exit 1、无发布报告；因需人工平台只等一次不重试而落 pending | `tools/cto51_sync.py` 的 `detect()` 捕获 `Execution context was destroyed` / `Target closed` / `Cannot find context`，返回空探测结果继续轮询，**不让登录跳转打断人工等待窗口** |
+| 知识星球大图上传超时 | 733KB 图片下载成功，但 3 次上传轮询均 timeout（退避 8s/16s，无 4xx 响应），`STATUS: image_failed`，Agent 两次尝试均失败 | 脚本主动不发布以避免 `disableDownload` 坏图是**正确保护**；属明确失败 `failed`，可入 pending 下一轮重试；反复超时先压缩图片再单平台补发，绝不回退 base64、绝不贴外链图 |
+| 微信公众号发表后无文章直链 | 点发表后页面直接导航到 home 页，`report.json` 里 `status=published` 但 `article_link=""` | 必须用 `python tools/wechat_check.py --title "<关键字>"` **只读核对「发表记录」与「草稿箱」**，取 `mp.weixin.qq.com/s/...` 直链并确认无残留草稿，防止误判或重复发布 |
+| 阿里云登录成功后仍有滑块 | 预检失效 → 等待登录成功 → 点「发布文章」后弹「请完成安全验证」滑块 | **登录成功 ≠ 无人工卡点**：滑块属 Phase 3 发布阶段人工卡点，脚本注入横幅并保留可见浏览器等待人工拖动，完成后检测 `developer.aliyun.com/article/<id>`（「审核中」为正常状态）；不要把登录等待与滑块等待合并计时 |
+| 登录状态披露过晚 | 预检完成后只在最终 `run.md` 里汇总需人工平台，用户无法及时动手 | 执行上面的「验证阶段即时输出规范」：预检完即逐平台输出状态 + 等待用户手动完成验证提示 |
+
 ## 六、失败与降级
 
 | 情况 | 处理 |
@@ -192,6 +228,10 @@ PYTHONUTF8=1 "C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/pyt
 | 发布后读回验证失败 | 不自动重发（避免重复文章），报告给用户决定 |
 | 幂等账本命中 | 默认跳过并在报告里说明；用户说「重发」才加 `--force` |
 | 网络超时 | 重试一次；仍失败则记录并继续 |
+| 等待登录期间页面导航导致 evaluate 异常 | 捕获 `Execution context was destroyed` 类异常并继续轮询，不让人工登录窗口中断（51CTO `detect()` 已实现） |
+| 知识星球 `image_failed` | 脚本已主动阻断发布；按 `failed` 入 pending 重试，连续失败时压缩图片后单平台补发 |
+| 微信发布后 `article_link` 为空 | 跑 `tools/wechat_check.py` 只读核对发表记录取直链，禁止直接重发 |
+| 阿里云发布时弹安全验证滑块 | 保留可见浏览器等人工拖动，检测成功页后登记；超时按人工卡点冻结 |
 
 ## 七、安全红线
 
@@ -205,3 +245,5 @@ PYTHONUTF8=1 "C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/pyt
 ## 八、实战基线
 
 2026-12-08：`/p/23909790` 已通过单平台 skill 分别发布到知乎、简书、51CTO、阿里云、CSDN、微信公众号、知识星球、GitHub Wiki。各平台的真实 DOM、坑点与截图路径见对应子 skill。GitHub Wiki 的具体实现见 `github_wiki_skill` 的「实战记录」。
+
+2026-12-23：`/p/24060308`《【Azure 服务】什么是 Azure Resource Manager？》发布 6/8 平台成功（CSDN、GitHub Wiki、简书、知乎、微信公众号、阿里云）；51CTO 因等待登录期间页面导航崩溃、知识星球因大图上传超时失败，均入 pending 重试。补齐 51CTO `detect()` 导航异常兜底与验证阶段即时输出规范（v1.1.0）。

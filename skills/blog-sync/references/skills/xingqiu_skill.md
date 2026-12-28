@@ -1,13 +1,13 @@
 ---
 name: xingqiu_skill
-version: 1.2.0
+version: 1.3.0
 description: 把博客园(cnblogs)文章的标题、正文与图片提取出来，清洗成知识星球富文本编辑器可接受的 HTML，复用本机浏览器登录态发布到知识星球指定星球（默认「编码者卢布博客」groupId=51114241218584），并自动收录到「Azure 知识专栏」。核心解决博客园 data-src 懒加载图丢失问题：带 Referer 下载原图 → 通过编辑器图片 file chooser 上传到 article-images.zsxq.com → 替换 HTML 外链后再粘贴。未登录时自动展开扫码登录页等待人工扫码。用于用户要求把博客园文章发布/同步到知识星球、或用知识星球写作页发帖的场景。
 author: WorkBuddy
 agent_created: true
 tags: [xingqiu, zsxq, cnblogs, publish, playwright, browser-automation, html-paste]
 ---
 
-# 博客园 → 知识星球发布 Skill (v1.1)
+# 博客园 → 知识星球发布 Skill (v1.3)
 
 把博客园公开博文的**标题 + 正文 + 图片**发布到知识星球文章编辑器，并自动收录到「Azure 知识专栏」。
 不需要账号密码：博客园公开抓取；知识星球复用工作区 `browser_data` 登录态；未登录时自动勾选协议并展开二维码，等用户用 App 扫码后继续。
@@ -26,7 +26,7 @@ tags: [xingqiu, zsxq, cnblogs, publish, playwright, browser-automation, html-pas
 
 ```bash
 cd C:/MyHomework/Study/Sync-blog
-PY="C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/python.exe"
+PY="<带 yaml/bs4/playwright 的 Python 解释器>"
 
 # 正式发布（默认星球：编码者卢布博客 groupId=51114241218584）
 PYTHONUTF8=1 $PY tools/xingqiu_sync.py "https://www.cnblogs.com/lulight/p/<文章ID>"
@@ -101,10 +101,13 @@ Harness 的 `draft` 模式映射为 `--fill-only`（知识星球无原生草稿�
    轮询编辑器出现新 `<img src>`（知识星球图床 `article-images.zsxq.com`）→ 用新 URL 替换 HTML 外链。
    **绝不能把博客园外链图直接粘贴**：知识星球会提示「图片粘贴不成功」并把图变成 `disableDownload` 占位图，
    还会触发内容审核。
-5. 用原生 setter 填标题；`clear_editor()` 彻底清空编辑器（`Ctrl+A/Backspace` 清文本，
-   **逐个点选图片 blot 后 `Delete`**，因为 Ctrl+A 选不中 Quill 图片），再 dispatch
+5. 用原生 setter 填标题；`clear_editor()` 彻底清空编辑器（**v1.3 起用 `Range.selectNodeContents()`
+   + `document.execCommand('delete')` 一次清掉文本与全部图片 blot**；旧版 `Ctrl+A/Backspace`
+   在「修改已发布文章」模式下清不掉旧正文，会残留重复内容），再 dispatch
    `ClipboardEvent('paste', {clipboardData: DataTransfer with text/html})` 写入正文。
-6. **闸门**：标题读回完全一致 + 编辑器文本长度 ≥ 预期文本 65% + 图片数量与预期一致；失败则终止不发布。
+6. **闸门（v1.3 加固）**：标题读回完全一致 + 编辑器文本长度 ≥ 预期文本 65% + **任一图片上传失败即返回
+   `STATUS: image_failed` 并停止发布（不写账本）**，彻底杜绝 `disableDownload` 占位图坏文；
+   `--update` 模式额外在线核验可见 `article-images.zsxq.com` 图片数 ≥ 上传数且无 `disableDownload`。
 7. 点 `.post.btn`，处理确认弹窗，轮询成功页 URL（`articles.zsxq.com/id_`），写 `report.json`。
 8. **专栏收录**：默认把文章加入「Azure 知识专栏」。在星球首页 `app-topic:has(a[href="<文章URL>"]) .column`
    点「收进专栏」→ 找到 `.list-item` 中含专栏名的项（已 `selected`/「已收录」则不取消）→ 点 `.confirm.btn`。
@@ -118,8 +121,9 @@ Harness 的 `draft` 模式映射为 `--fill-only`（知识星球无原生草稿�
 3. **代码块语言类放 `<pre>`**：写在 `<code>` 上 Quill 会退化为 Plain；`<pre class="language-python">` 才会选中 Python。
 4. **图片必须先上传，不能贴外链**：博客园外链图在知识星球会变成 `disableDownload` 占位图并触发审核；
    同时审核中的文章不会出现在「我的文章 → 已发布」，无法用 `--update` 修复，只能重发。
-5. **清空编辑器要单独删图片 blot**：`Ctrl+A/Backspace` 只清文本，Quill 图片选不中；
-   `clear_editor()` 会逐个点图片再按 `Delete`，否则上传图 + 粘贴图会重复一遍（实测 9→18）。
+5. **清空编辑器（v1.3 修复）**：`Ctrl+A/Backspace` 清不掉 Quill 图片，且在「修改文章」模式连旧正文都留着；
+   必须用 `Range.selectNodeContents(el)` + `document.execCommand('delete')`，实测清空后 `textContent=0`、`img=0`，
+   再逐个点残留图片 blot 按 `Delete` 兜底。
 6. **懒加载图根因**：博客园是 `<img data-src="..." class="lazyload">`，`fetch_cnblogs.sanitize()` 原先只读 `src`，
    导致 9 图全丢；v1.1 已修，换页面时先确认 `outputs/xingqiu/<id>/source.json` 的 `images` 数不为 0。
 7. **成功页域名是 `articles.zsxq.com`**：见上文成功判定，别用 wx 编辑器 URL 做否定判断。
@@ -128,10 +132,14 @@ Harness 的 `draft` 模式映射为 `--fill-only`（知识星球无原生草稿�
 9. **重复发布**：默认有账本 `outputs/xingqiu/published.json` 防重；确需重发加 `--force`，但会在星球产生重复文章。
 10. **profile 被锁**：用 `XINGQIU_PROFILE` 指向副本，或先关闭占用 `browser_data` 的浏览器进程。
 11. **专栏状态判定**：`.list-item.selected` 或含「已收录」说明已在专栏，不要再次点击（会取消选中），直接点确定。
-12. **大图上传别抓 base64 临时图（v1.2 修复）**：点 `button.ql-image` 上传后，Quill 会先插入 `data:image/png;base64` 临时预览图，
-    图床上传完成后才替换为 `article-images.zsxq.com` URL。大图（如 >1MB）上传较慢，旧版 `new_img_urls()` 抓到 base64 就 break，
-    会把 1.6MB base64 内联进正文（可能触发审核/发布失败）。v1.2 已改为**忽略 `data:` 开头 URL、最长等 60s 直到拿到真正图床 URL**，
-    仅当图床上传最终失败才用 base64 兜底。fill-only 时务必检查 `report.json` 的 `image_upload.urls` 是 `article-images.zsxq.com` 而非 `data:image`。
+12. **大图上传别抓 base64 临时图（v1.2 修复，v1.3 去掉兜底）**：点 `button.ql-image` 上传后，Quill 会先插入
+    `data:image/png;base64` 临时预览图，图床上传完成后才替换为 `article-images.zsxq.com` URL。
+    v1.3 **只接受真正图床 URL**，忽略 `data:`，每张图最多 3 次尝试（失败退避 8s/16s），任一失败即
+    `STATUS: image_failed` 不发布。**不要恢复 base64 兜底**：发布后平台会把 base64 变成占位图。
+13. **图床 403 限流（v1.3）**：连续批量上传约 150 张后图床接口开始返回 403（页面 console 可见），
+    编辑器只留 base64/外链，线上变 `disableDownload` 占位图。`xingqiu_batch.py` 已默认每 10 篇暂停 45s
+    （`--pause-every` / `--pause-sec`）、`xingqiu_repair.py` 每篇间隔 10s；修复坏图用
+    `PYTHONUTF8=1 $PY tools/xingqiu_repair.py`（先在线复核占位图，再逐篇 `--update` 重传）。
 
 ## 产出文件
 
@@ -172,4 +180,26 @@ outputs/xingqiu/login_qr.png                   扫码登录二维码截图
 - 规模估算：单篇约 37~45s（基础 25s + 每图 4s），657 篇约 7.5~8.2h；建议按 50 篇/批拆批，用有序清单（aid+url）配合账本实现断点续传。
 - 试点批 20 篇用默认语义截断标题、逐篇 `xingqiu_sync.py`，20/20 发布成功、64 图全转存、0 占位图；证明默认截断在批量场景可用（用户可选保留，不强制 `--title` 精简）。
 - 结果记录模板：`pilot20_results.json`（逐篇 status/url）、`pilot20_verify.json`（线上抽样核验）、`pilot20_log.txt`（执行日志）。
+
+**⚠️ 图片上传失败事故（2026-12-21，下次批量前必读）**：
+- 批量发布 50 篇时，从清单 #205 起**连续 15 篇图片上传失败**：`downloaded=原图数` 但 `uploaded=0/failed=原图数`，线上文章图片为 `disableDownload` 占位图（真图 0），用户中途发现并要求停止。疑似知识星球图床上传接口在连续上传后限流/风控（前 26 篇正常，之后集中失败）。
+- **当前脚本缺陷**：`upload_images()` 上传失败时用 base64 兜底，仍会被平台替换为占位图；且发布闸门只校验标题/正文长度，`failed>0` 也会照常发布 → 产生坏文。**下次修复**：`upload_images` 返回 failed 计数，任一图上传失败即中止该篇并标记 `image_failed`，不发布；去掉 base64 兜底；批次间每 10 篇暂停 60s 限速。
+- **待修复文章清单**：`outputs/xingqiu/batch50_1221_STATUS.json`（15 篇坏图文章 aid/URL/标题 + 4 篇未发 #220~#223 + 修复建议），`batch50_1221_image_issues.json`（逐篇 downloaded/uploaded/failed），`batch50_1221_image_verify.json`（线上占位图实证）。
+- 修复策略：15 篇坏图文章优先 `--update <已发布URL>` 重传图片；若因占位图进入「审核中」不在已发布列表，需在 App 删除后 `--force` 重发。4 篇未发文章直接续跑（账本跳过已发 46 篇）。
+
+**修复落地（2026-12-23，v1.3）**：
+- 修 `tools/xingqiu_sync.py`：`upload_images()` 返回 `(urls, errors)`，只认图床 URL、失败退避重试 3 次、
+  任一失败即 `STATUS: image_failed` 不发布；`clear_editor()` 改 Range+execCommand('delete')（修 `--update` 正文重复）；
+  `--update` 线上核验改为可见 `article-images.zsxq.com` 图片数与 `disableDownload` 检测。
+- 新增 `tools/xingqiu_repair.py`：先在线复核占位图，跳过已恢复文章，再逐篇 `--update` 修复并限速。
+- `tools/xingqiu_batch.py` 增加 `--pause-every`（默认 10）/`--pause-sec`（默认 45）限速。
+- 实测 #205 `/p/17694406` 用 `--update` 修复成功：线上 3 张真图、0 占位图、正文不再重复（此前 `clear_editor` 缺陷已修）。
+- 2026-12-23 成果：15/15 坏图文章修复并线上复核（`outputs/xingqiu/repair_verify_1223.json`）；新发布 18 篇（#220~#236、#238），0 图片异常。
+- **每日发文上限（2026-12-23 用户反馈）**：当天 15 次修改 + 18 篇新文后触及知识星球每日发文上限，用户要求暂停。
+  后续每日新文建议控制在 **15~20 篇以内**，并在批处理中使用 `--pause-every 10 --pause-sec 45`；
+  达上限时先停，次日再续跑（暂停状态记录模板 `outputs/xingqiu/PAUSE_1223_STATUS.json`）。
+- **Agent 自动模式大图上传超时（2026-12-23 晚）**：`/p/24060308` 单图 733,268 字节下载成功，
+  但上传轮询 3 次均 timeout（8s/16s 退避，无 4xx 响应），`STATUS: image_failed`，Agent 两轮尝试均未发布。
+  v1.3 `image_failed` 主动阻断坏图的机制按预期生效；属明确失败 `failed`，入 `pending.json` 下一轮重试即可，
+  连续超时先压缩图片再单平台补发；此时同样要即时输出「图片上传超时，需重试/压缩图片」而非等最终报告。
 

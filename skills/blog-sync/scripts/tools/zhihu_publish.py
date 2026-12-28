@@ -269,7 +269,13 @@ async def click_by_text(page, text: str, retries: int = 3) -> bool:
     return False
 
 
-async def ensure_login(page, timeout: int = 300) -> bool:
+async def ensure_login(page, timeout: int = 0) -> bool:
+    # 博文分身 Agent 可对认证不通过的平台传入更长的人工登录等待窗口（如 600s）
+    if not timeout:
+        try:
+            timeout = int(os.environ.get("BLOGSYNC_LOGIN_WAIT", "300"))
+        except (TypeError, ValueError):
+            timeout = 300
     await page.goto(WRITE_URL, timeout=60000)
     await page.wait_for_timeout(3500)
     if await page.query_selector(TITLE_SEL):

@@ -33,7 +33,7 @@ tags: [blog, cnblogs, 51cto, playwright, browser-automation, publish, format-ver
 
 ```bash
 cd C:/MyHomework/Study/Sync-blog
-PY="C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/python.exe"
+PY="<带 yaml/bs4/playwright 的 Python 解释器>"
 
 # 一次连发多篇（推荐；一次启动浏览器，逐篇带校验）
 PYTHONUTF8=1 $PY tools/cto51_sync.py <URL1> <URL2>
@@ -203,3 +203,5 @@ outputs/51cto/batch_report.json   多篇汇总
 | /p/23950792 | App Service for Windows CVE-2026-142748 核验修复 | `https://blog.51cto.com/u_13773780/15166455` | v2.1，**1 代码块 164 字符 + 1 表格卡片 + 4 图 + 7 标题 + 1 引用**：codeChars 发布前后一致、4 图 done、table 卡片 1；textLen 2933→2754（表格卡片口径）；大文章触发「继续发布」二次弹窗自动处理；标题 76 字无需截断 |
 
 格式对比：23734982 用 h1 当章节、代码块无语言标注且含 ASCII 流程图；23740679 从 h2 起步、173 处内联代码、7 种语言、7 个外链；23783276 是轻量文（无代码块、多内联 code + 表格 + 分割线），验证了「零代码块」场景的闸门与纯 `innerText` 校验路径。`cto51_clean` 均按自适应规则处理并通过双重校验。
+
+**2026-12-23 实战坑点（等待人工登录时崩溃，已修复）**：`/p/24060308` 预检登录态失效后进入 `wait_for_login`，登录跳转瞬间 `page.evaluate(DETECT_JS)` 抛 `Execution context was destroyed, most likely because of a navigation`，脚本 exit 1 且无发布报告，人工等待窗口被打断。修复：`detect()` 捕获 `Execution context was destroyed` / `Target closed` / `Cannot find context` 等导航类异常，返回空探测结果继续轮询。另注意等待人工登录期间必须**即时输出提示文字**（「等待用户手动完成验证：请在可见浏览器中完成登录/滑块，脚本会自动继续」），不要静默轮询或等最终报告才披露。

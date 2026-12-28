@@ -45,10 +45,21 @@ INLINE_CODE = ("background-color: #f0f0f0; color: #c7254e; padding: 2px 6px; "
 # 微信公众号会过滤接近白色的浅色文字（防白字隐藏内容），深色代码块里的浅色字会被重置成深色，
 # 导致「深底深字」不可读。因此统一用 GitHub 风格浅色底 + 深色字，对比度天然安全。
 PRE_BOX = ("background-color: #f6f8fa; border: 1px solid #e1e4e8; border-radius: 6px; "
-           "padding: 14px 16px; margin: 16px 0; overflow-x: auto;")
+           "padding: 14px 16px; margin: 16px 0; overflow-x: auto; "
+           "font-family: Consolas, 'Courier New', monospace; font-size: 14px; color: #24292e; "
+           "text-align: left; white-space: normal; word-break: normal;")
 PRE_LINE = ("font-family: Consolas, 'Courier New', monospace; font-size: 14px; "
             "line-height: 1.6; color: #24292e; margin: 0; white-space: pre-wrap; "
             "word-break: break-all; text-align: left;")
+# 代码块「样式收敛锚点」：代码块结束后紧跟一个把字体/底色/换行规则全部重置回正文的普通段落。
+# 微信 ProseMirror 在分段粘贴时若光标停在代码框内，后续正文会被继续塞进代码框（灰底 + 窄列竖排），
+# 这个锚点保证代码框后面永远有一个明确收敛的正文块。
+RESET_P = (P + " font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', "
+           "'Helvetica Neue', Arial, sans-serif; white-space: normal; word-break: normal; "
+           "background-color: transparent; border: 0; border-radius: 0; overflow: visible;")
+CODE_BOX_FLAG = "data-wx-code-box"
+CODE_LINE_FLAG = "data-wx-code-line"
+CODE_BOX_MARK = "#f6f8fa"  # wechat_sync 用 style 特征识别代码块容器
 TABLE = "width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;"
 CELL = "border: 1px solid #ddd; padding: 8px 10px; text-align: left; line-height: 1.6;"
 IMG = "max-width: 100%; height: auto; display: block; margin: 16px auto; border-radius: 4px;"
@@ -117,13 +128,16 @@ def clean(body_html: str, base_url: str = "") -> str:
         strip_attrs(img)
 
     # 2) <pre> 代码块：逐行转 <p>，缩进用不换行空格保留
+    #    代码行打 CODE_LINE_FLAG，避免步骤 4 把等宽 PRE_LINE 覆盖成正文 P 样式。
     for pre in soup.find_all("pre"):
         text = pre.get_text("", strip=False).rstrip("\n")
         box = soup.new_tag("section")
         box["style"] = PRE_BOX
+        box[CODE_BOX_FLAG] = "1"
         for line in text.split("\n"):
             p = soup.new_tag("p")
             p["style"] = PRE_LINE
+            p[CODE_LINE_FLAG] = "1"
             m = re.match(r"^( *)", line)
             n = len(m.group(1)) if m else 0
             content = "\u00a0" * n + line[n:]
@@ -138,6 +152,8 @@ def clean(body_html: str, base_url: str = "") -> str:
 
     # 4) 标题 / 段落 / 列表 / 引用 / 链接 / 分隔线
     for tag in soup.find_all(list(HEADING_STYLES) + ["p", "ul", "ol", "li", "blockquote", "a", "hr", "strong", "b", "em", "i", "del"]):
+        if tag.get(CODE_LINE_FLAG) == "1":
+            continue  # 代码行保留 PRE_LINE 等宽样式，不能被正文 P 覆盖
         name = tag.name.lower()
         style = HEADING_STYLES.get(name) or {
             "p": P, "ul": UL, "ol": UL, "li": LI,
@@ -170,6 +186,31 @@ def clean(body_html: str, base_url: str = "") -> str:
             st = tag.get("style", "")
             if st and re.search(r"text-align\s*:", st, re.I):
                 tag["style"] = re.sub(r"text-align\s*:\s*[^;]+", "text-align: left", st, flags=re.I)
+
+    # 7) 代码块样式收敛（2026-12-24 修复，严重格式 bug）
+    #    微信 ProseMirror 分段粘贴时，若光标停在代码框内，后续正文（h2/table/图片）会被继续
+    #    插进代码框，继承灰底、overflow-x 与窄列竖排。此处给每个顶层代码块容器之后插入一个
+    #    把字体/底色/换行规则全部重置回正文的普通段落，让代码样式在完结处明确收敛。
+    for node in list(wrapper.children):
+        if not getattr(node, "name", None):
+            continue
+        st = node.get("style", "") or ""
+        is_box = CODE_BOX_MARK in st or any(
+            CODE_BOX_MARK in (c.get("style", "") or "") for c in node.find_all(True)
+        )
+        if not is_box:
+            continue
+        nxt = node.find_next_sibling()
+        if (getattr(nxt, "name", None) == "p"
+                and "background-color: transparent" in (nxt.get("style", "") or "")):
+            continue  # 已有收敛锚点，不重复插入
+        anchor = soup.new_tag("p")
+        anchor["style"] = RESET_P
+        anchor.string = "\u00a0"
+        node.insert_after(anchor)
+    for tag in wrapper.find_all(True):
+        for flag in (CODE_BOX_FLAG, CODE_LINE_FLAG):
+            tag.attrs.pop(flag, None)
     return str(wrapper)
 
 

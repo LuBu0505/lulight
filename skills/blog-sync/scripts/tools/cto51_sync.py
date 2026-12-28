@@ -149,7 +149,17 @@ DETECT_JS = """() => {
 
 
 async def detect(page) -> dict:
-    return await page.evaluate(DETECT_JS)
+    """探测页面状态；登录跳转瞬间可能销毁执行上下文，不能让等待人工登录整体崩溃。"""
+    try:
+        return await page.evaluate(DETECT_JS)
+    except Exception as exc:
+        msg = str(exc)
+        if any(
+            token in msg
+            for token in ("Execution context was destroyed", "Target closed", "Cannot find context")
+        ):
+            return {"url": getattr(page, "url", ""), "title": "", "bodyText": "", "inputs": [], "editables": []}
+        raise
 
 
 def is_login_page(url: str, body_text: str = "") -> bool:

@@ -21,7 +21,7 @@ OUT = ROOT / "outputs" / "xingqiu"
 PENDING = OUT / "pending_657.json"
 LEDGER = OUT / "published.json"
 PROGRESS = OUT / "batch_progress.json"
-PY = "C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/python.exe"
+PY = sys.executable  # 用当前解释器，避免硬编码本机路径
 SYNC = ROOT / "tools" / "xingqiu_sync.py"
 COLUMN = "Azure 知识专栏"
 
@@ -58,7 +58,7 @@ def publish_one(item, max_retry=1):
         if "NOT_LOGGED_IN" in out or "login_timeout" in out:
             return "login_required", "", "登录态失效，需人工扫码"
         if attempt < max_retry:
-            time.sleep(3)
+            time.sleep(20 if "image_failed" in out else 3)
     return "failed", "", out.strip()[-500:]
 
 
@@ -69,6 +69,8 @@ def main():
     ap.add_argument("--batch-size", type=int, default=50, help="每批篇数(日志意义)，默认50")
     ap.add_argument("--auto", action="store_true", help="自动跑完所有剩余")
     ap.add_argument("--retry-failed", action="store_true", help="重试之前失败的文章")
+    ap.add_argument("--pause-every", type=int, default=10, help="每发布 N 篇暂停一次防限流（0=不暂停）")
+    ap.add_argument("--pause-sec", type=int, default=45, help="限速暂停秒数")
     args = ap.parse_args()
 
     pending = load_json(PENDING, [])
@@ -115,6 +117,10 @@ def main():
         # 每 batch-size 篇打印批次小结
         if n % args.batch_size == 0:
             print(f"  --- 批小结 @ {n}: {stats} ---", flush=True)
+        # 防图床限流：每 N 篇暂停
+        if status == "published" and args.pause_every > 0 and stats["published"] % args.pause_every == 0 and args.pause_sec > 0:
+            print(f"  [限速] 已发布 {stats['published']} 篇，暂停 {args.pause_sec}s 后继续...", flush=True)
+            time.sleep(args.pause_sec)
 
     progress["done"] = sorted(done)
     progress["failed"] = sorted(failed)

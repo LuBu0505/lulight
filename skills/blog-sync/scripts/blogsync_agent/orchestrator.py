@@ -25,7 +25,7 @@ def _run_dir(agent_cfg: dict):
     return path
 
 
-def _write_report(run_dir, article, rows, review_result, auth_result):
+def _write_report(run_dir, article, rows, review_result, auth_result, agent_cfg=None):
     json_path = run_dir / "run.json"
     md_path = run_dir / "run.md"
     native_write(json_path, json.dumps(rows, ensure_ascii=False, indent=2))
@@ -53,10 +53,16 @@ def _write_report(run_dir, article, rows, review_result, auth_result):
 
     invalid = [k for k, v in auth_result.items() if not v.get("ok")]
     if invalid:
-        lines += ["", "## 需要人工登录", ""]
+        try:
+            wait_note = int((agent_cfg or {}).get("manual_login_wait", 600))
+        except (TypeError, ValueError):
+            wait_note = 600
+        lines += ["", "## 需要人工登录（已保留浏览器窗口等待，未阻塞其他平台）", ""]
         for key in invalid:
             lines.append(
-                f"- {PLATFORMS[key]['label']}：{auth_result[key].get('detail', '登录态失效')}"
+                f"- {PLATFORMS[key]['label']}：预检未登录（{auth_result[key].get('detail', '登录态失效')}）。"
+                f"已打开可见浏览器等待人工登录/验证，最长 {wait_note}s；"
+                "登录成功后脚本自动继续发布，具体结果见上表对应行。"
             )
     lines.append("")
     native_write(md_path, "\n".join(lines))
@@ -143,20 +149,37 @@ def run(
         run_dir = _run_dir(agent_cfg)
         auth_result = {}
         if agent_cfg.get("preflight", True) and not dry_run:
-            print("== 登录预检（失效平台立即标记，不等待）", flush=True)
+            print("== 登录预检（检查完成即逐平台输出状态，不等最终报告）", flush=True)
             auth_result = auth.run_preflight(selected, run_dir)
             for key in selected:
-                state = "OK" if auth_result[key]["ok"] else "需人工登录"
+                ok = auth_result[key]["ok"]
+                state = "OK" if ok else "需人工登录"
                 print(f"  [{key}] {state} {auth_result[key]['detail']}", flush=True)
+                if not ok:
+                    print(
+                        f"       >>> 等待用户手动完成验证：请在随后弹出的可见浏览器窗口中"
+                        f"手动完成 {PLATFORMS[key]['label']} 的登录/验证（扫码 / 2FA / 滑块 / 短信），"
+                        "脚本检测到登录成功后会自动继续发布。",
+                        flush=True,
+                    )
         else:
             auth_result = {p: {"ok": True, "detail": "预检跳过"} for p in selected}
 
         invalid = [p for p in selected if not auth_result.get(p, {}).get("ok")]
+        manual_wait = int(agent_cfg.get("manual_login_wait", 600))
         if invalid:
             print("\n>>> 需要人工登录：" + ", ".join(PLATFORMS[p]["label"] for p in invalid), flush=True)
-            print(">>> 这些平台本次跳过，请登录后由下次任务或单平台脚本补发。", flush=True)
+            print(
+                f">>> 等待用户手动完成验证：这些平台不会跳过，将照常打开可见浏览器，"
+                f"保留窗口最长 {manual_wait} 秒等你手动登录/验证（扫码 / 2FA / 滑块），"
+                "登录成功后脚本自动继续发布；与其他平台并行执行，不阻塞其余平台与汇总。",
+                flush=True,
+            )
 
-        eligible = [p for p in selected if auth_result.get(p, {}).get("ok")]
+        # 关键：认证不通过的平台也进入发布流程。各发布脚本内置 wait_login，会打开可见
+        # 浏览器、检测登录页后等待人工扫码/2FA/滑块，登录成功即继续发布；超时则冻结。
+        # 这样"需人工登录"不再等于"跳过关窗"，而是给人工一个真正的处理窗口。
+        eligible = list(selected)
         profile_env, profile_warnings = ({}, [])
         if eligible and not dry_run:
             print("== 准备独立浏览器 profile", flush=True)
@@ -248,6 +271,14 @@ def run(
                         "PYTHONUTF8": "1",
                         PLATFORMS[key]["env"]: profile_env[key],
                     })
+                    # 认证不通过的平台：给人工登录/验证留足 10 分钟窗口
+                    if key in invalid:
+                        env["BLOGSYNC_LOGIN_WAIT"] = str(manual_wait)
+                        print(
+                            f"  [{key}] 需人工登录：等待用户手动完成验证，浏览器窗口将保留 {manual_wait}s，"
+                            "请在窗口中手动完成登录/验证（扫码 / 2FA / 滑块）；登录成功后脚本会自动继续发布。",
+                            flush=True,
+                        )
                     envs[key] = env
 
                 current = publishable
@@ -280,6 +311,7 @@ def run(
                     retry_now = [
                         key for key, result in final.items()
                         if result.get("status") in RETRYABLE
+                        and key not in invalid  # 需人工登录的平台只等一次，不重复占用 10 分钟窗口
                     ]
                     if not retry_now or attempt_no >= max_attempts:
                         break
@@ -319,12 +351,18 @@ def run(
                         print(f"  [评论/{key}] {outcome['status']} {outcome['detail'][:80]}", flush=True)
 
             for key in invalid:
+                if key in final:
+                    # 该平台已走完发布流程（含等待人工登录），保留真实结果，不再覆盖成 need_login
+                    continue
                 row = {
                     "kind": "publish", "source": article["url"],
                     "post_id": article["post_id"], "platform": key,
                     "title": canonical["enhanced"]["title"],
                     "status": "need_login", "url": "",
-                    "error": auth_result[key].get("detail", "登录态失效"),
+                    "error": (
+                        f"预检未登录；浏览器窗口已保留等待人工 {manual_wait}s（未进入发布流程）："
+                        f"{auth_result[key].get('detail', '登录态失效')}"
+                    ),
                 }
                 rows.append(row)
                 final[key] = row
@@ -332,7 +370,7 @@ def run(
             if not dry_run:
                 queue.update(agent_cfg, canonical, list(final.values()), selected)
 
-            md_path, json_path = _write_report(run_dir, canonical, rows, review_result, auth_result)
+            md_path, json_path = _write_report(run_dir, canonical, rows, review_result, auth_result, agent_cfg)
             print(f"  报告：{md_path}", flush=True)
             print(f"  明细：{json_path}", flush=True)
             scanner.mark_seen(agent_cfg, [article["post_id"]])

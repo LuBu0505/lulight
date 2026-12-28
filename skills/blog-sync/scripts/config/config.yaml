@@ -69,7 +69,8 @@ agent:
   max_pages: 2                       # 每次扫描博客园列表页数
   limit: 1                           # 每晚最多处理几篇新文章
   mode: "publish"                    # publish=审校通过后自动发布；draft=只存草稿
-  login_wait: 900                    # 单平台等待人工登录/卡点秒数
+  login_wait: 900                    # 单平台等待人工登录/卡点秒数（登录态正常时）
+  manual_login_wait: 600             # 认证不通过的平台：保留浏览器等待人工登录秒数（10 分钟），与其他平台并行不阻塞
   timeout: 1800                      # 单平台发布进程超时秒数
   parallel: 8                        # 并行发布平台数（每个平台独立 profile）
   seen_file: "outputs/agent/seen.json"

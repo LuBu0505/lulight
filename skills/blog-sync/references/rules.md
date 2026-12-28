@@ -84,9 +84,36 @@ PARKED    = need_login, login_timeout, captcha, captcha_required, manual_require
 - 扫码 / 2FA / 滑块 / 人工确认：只挂起**当前平台**，保留浏览器页面等待人工，
   其余平台继续。判断依据：`status in PARKED`，或错误信息含
   「扫码 / 验证码 / 滑块 / 2FA / 登录超时 / 需要人工」。
-- 登录预检失效的平台立即标记 `need_login` 并跳过，在报告和任务输出中明确提醒人工登录，
-  待下一轮补发。
-- 绝不代替用户完成验证，绝不关闭等待中的浏览器。
+- **认证不通过的平台不跳过、不关窗**（2026-12-20 规则）：预检失效（未登录/扫码/2FA/
+  滑块/会话过期如"请重新登录"）的平台照常进入发布流程，发布脚本 `wait_login` 打开可见
+  浏览器等待人工登录，成功即继续发布并记入结果。等待时长由 `agent.manual_login_wait`
+  控制（默认 600 秒 = 10 分钟），经环境变量 `BLOGSYNC_LOGIN_WAIT` 下发各脚本
+  （`build_command` 读取；知乎 `ensure_login` 亦读取）。
+- 该等待与其余平台**并行**，不阻塞其他平台发布，也不阻塞结果汇总——汇总在最后统一
+  输出，包含需人工平台的最终状态。需人工平台**只等一次**，不进入自动重试，避免反复
+  占用 10 分钟窗口。
+- 超时未完成按 `login_timeout` 冻结，不自动重发；幂等预检仍生效，避免重复发布。
+- 绝不代替用户完成验证（不代填验证码、不代扫码/点最终发布），绝不关闭等待中的浏览器。
+- **验证阶段即时输出规范（2026-12-23 强制）**：
+  1. 预检一完成就**逐平台输出登录状态**（`OK` / `需人工登录 <detail>`），并紧接着输出
+     `>>> 需要人工登录：...` 与「等待用户手动完成验证：请在可见浏览器中手动完成登录/验证
+     （扫码 / 2FA / 滑块 / 短信），脚本检测到成功后自动继续发布，最长 N 秒」。
+     **禁止**把登录状态攒到最终 `run.md` / 汇总表才披露。
+  2. 进入 `wait_login` 或发布阶段出现滑块/扫码时，再次即时播报平台名、需手动完成的动作、
+     浏览器保留时长与「完成后自动继续」；登录成功或人工验证通过也即时输出。
+  3. 这些即时输出与人工等待都与其余平台并行，不阻塞其他平台发布；汇总仍在全部平台结束后
+     统一给出，但不替代阶段即时输出。实现见 `scripts/blogsync_agent/orchestrator.py`。
+
+## 5·补、实战问题清单与对策（2026-12-23）
+
+| 平台 / 环节 | 问题 | 对策 |
+|---|---|---|
+| 51CTO / 等待登录 | 登录跳转瞬间 `page.evaluate(DETECT_JS)` 抛 `Execution context was destroyed, most likely because of a navigation`，导致 `wait_for_login` 崩溃 exit 1、无报告 | `detect()` 捕获 `Execution context was destroyed` / `Target closed` / `Cannot find context`，返回空探测结果后继续轮询，保护 10 分钟人工窗口（主项目与 `scripts/tools/cto51_sync.py` 已同步） |
+| 知识星球 / 图片上传 | 733KB 大图下载成功但上传轮询 3 次 timeout（8s/16s 退避，无 4xx），`STATUS: image_failed`，Agent 两次尝试均失败 | 脚本 `image_failed` 主动不发布是正确保护（避免 `disableDownload` 坏图）；属 `RETRYABLE` 入 pending；反复超时先压缩图片再单平台补发，禁止 base64 兜底与外链直贴 |
+| 微信 / 发表后核对 | 点发表后导航到 home 页，`status=published` 但 `article_link=""` | 用 `tools/wechat_check.py --title "<关键字>"` 只读核对「发表记录」与「草稿箱」，取 `mp.weixin.qq.com/s/...` 直链并确认无残留；**不得因无直链直接重发** |
+| 微信 / 代码块格式（2026-12-24 严重） | 分段粘贴时光标停在代码框内，代码之后的 h2/table/图片等正文被塞进 `section[style*="#f6f8fa"]` 灰框，呈窄列竖排 | v1.2 修复：`wechat_clean.py` 在代码块后插入 `RESET_P` 收敛锚点并保留代码行等宽样式；`wechat_sync.py` 用 `ENSURE_END_JS` 重建选区到正文末尾、分块追加锚点、`CODE_LEAK_JS` 闸门命中 `code_style_leak` 即退出码 9 不发表；回归 `tools/wechat_code_leak_test.py` |
+| 阿里云 / 发布滑块 | 预检失效 → 登录成功后点「发布文章」仍弹「请完成安全验证」滑块 | 登录成功 ≠ 无卡点；滑块属 Phase 3 人工卡点，脚本注入横幅并保留可见浏览器等待人工拖动，检测 `developer.aliyun.com/article/<id>`（「审核中」正常）；两段等待分别计时 |
+| Agent / 状态输出 | 登录状态只在最终报告汇总，用户无法及时手动验证 | 执行第 5 节「验证阶段即时输出规范」 |
 
 ## 6. 发布后评价与统计规则
 
@@ -113,7 +140,8 @@ PARKED    = need_login, login_timeout, captcha, captcha_required, manual_require
 | `limit` | 1 | 每晚最多处理几篇新文章 |
 | `mode` | publish | `publish` 自动发布；`draft` 只存草稿 |
 | `parallel` | 8 | 并行平台数（每平台独立 profile） |
-| `login_wait` | 900 | 单平台等待人工登录/卡点秒数 |
+| `login_wait` | 900 | 单平台等待人工登录/卡点秒数（登录态正常时） |
+| `manual_login_wait` | 600 | 认证不通过的平台保留浏览器等待人工的秒数（10 分钟），经 `BLOGSYNC_LOGIN_WAIT` 下发 |
 | `timeout` | 1800 | 单平台发布进程超时秒数 |
 | `preflight` | true | 发布前检查 8 平台登录态 |
 | `retry.max_attempts` | 2 | 单轮最多尝试次数 |

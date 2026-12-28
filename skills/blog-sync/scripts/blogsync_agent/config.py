@@ -17,6 +17,8 @@ DEFAULTS: dict = {
     "limit": 1,
     "mode": "publish",
     "login_wait": 900,
+    # 认证不通过的平台：打开可见浏览器等待人工登录/卡点的时长（秒，默认 10 分钟）
+    "manual_login_wait": 600,
     "timeout": 1800,
     "parallel": 8,
     "seen_file": "outputs/agent/seen.json",

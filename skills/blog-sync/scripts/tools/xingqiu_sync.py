@@ -75,7 +75,8 @@ def normalize_html(body_html: str, base_url: str = "") -> str:
     # 博客园 lazyload 图片 common in canonical article.json：data-src/data-original → src
     for img in soup.find_all("img"):
         src = (img.get("src") or img.get("data-src") or img.get("data-original") or "").strip()
-        if not src or src.startswith("data:"):
+        # 博客园代码块折叠装饰 GIF（OutliningIndicators，约 80B），非正文配图
+        if not src or src.startswith("data:") or "OutliningIndicators" in src:
             img.decompose()
             continue
         if base_url:
@@ -178,46 +179,75 @@ def new_img_urls(before: str, after: str) -> list[str]:
     return [u for u in re.findall(r'<img[^>]+src="([^"]+)"', after, flags=re.I) if u not in old]
 
 
-def upload_images(page, local_paths: list[Path]) -> list[str]:
-    """通过工具栏图片按钮的 file chooser 上传本地图，返回知识星球图片 URL。"""
+def upload_images(page, local_paths: list[Path]) -> tuple[list[str], list[str]]:
+    """通过工具栏图片按钮上传本地图，返回 (图床URL列表, 错误列表)。
+
+    失败项在 URL 列表中保留空字符串以维持与原图一一对应；绝不回退 base64
+    （base64 发布后会被替换成 disableDownload 占位图）。触发 403/429 时限流退避重试。
+    """
     uploaded: list[str] = []
-    for path in local_paths:
-        before = editor_html(page)
-        try:
-            with page.expect_file_chooser(timeout=10000) as fc:
-                page.locator(IMAGE_BTN_SEL).click(timeout=5000)
-            fc.value.set_files(str(path))
-        except Exception as exc:
-            print(f"  [图片上传失败] {path.name}: {exc}", flush=True)
-            continue
-        found = ""
-        fallback = ""  # base64 临时预览图，仅作图床上传失败时的兜底
-        for _ in range(60):
-            page.wait_for_timeout(1000)
-            added = new_img_urls(before, editor_html(page))
-            for u in added:
-                if u.startswith("data:"):
-                    if not fallback:
-                        fallback = u
+    errors: list[str] = []
+    bad_responses: list[str] = []
+
+    def _on_response(resp):
+        if resp.status >= 400:
+            bad_responses.append(f"{resp.status} {resp.url[:160]}")
+
+    page.on("response", _on_response)
+    try:
+        for path in local_paths:
+            found = ""
+            attempt_errors: list[str] = []
+            for attempt in range(1, 4):
+                before = editor_html(page)
+                bad_responses.clear()
+                try:
+                    with page.expect_file_chooser(timeout=10000) as fc:
+                        page.locator(IMAGE_BTN_SEL).click(timeout=5000)
+                    fc.value.set_files(str(path))
+                except Exception as exc:
+                    attempt_errors.append(f"chooser:{str(exc)[:120]}")
                 else:
-                    found = u  # 真正的图床 URL（article-images.zsxq.com）
+                    for _ in range(25):
+                        page.wait_for_timeout(1000)
+                        added = new_img_urls(before, editor_html(page))
+                        for u in added:
+                            if u.startswith("https://article-images.zsxq.com/") or (
+                                u.startswith("http") and "cnblogs.com" not in u
+                            ):
+                                found = u
+                                break
+                        if found:
+                            break
+                    if not found:
+                        attempt_errors.append(
+                            "timeout" + (f"({';'.join(bad_responses[-3:])})" if bad_responses else "")
+                        )
+                if found:
                     break
+                print(f"  [图片上传第{attempt}次未成功] {path.name}: {attempt_errors[-1]}", flush=True)
+                if attempt < 3:
+                    delay = 8 * attempt
+                    print(f"  [限流退避] 等待 {delay}s 后重试...", flush=True)
+                    page.wait_for_timeout(delay * 1000)
             if found:
-                break
-        if not found:
-            found = fallback  # 上传失败时用 base64 内联兜底，避免留下外链占位图
-        if found:
-            uploaded.append(found)
-            tag = "图床" if not found.startswith("data:") else "base64兜底"
-            print(f"  [图片上传成功/{tag}] {path.name} -> {found[:100]}", flush=True)
-        else:
-            print(f"  [图片上传超时] {path.name}", flush=True)
-    return uploaded
+                uploaded.append(found)
+                print(f"  [图片上传成功] {path.name} -> {found[:100]}", flush=True)
+            else:
+                uploaded.append("")
+                msg = f"{path.name}: {' | '.join(attempt_errors)}"
+                errors.append(msg)
+                print(f"  [图片上传最终失败] {msg}", flush=True)
+            page.wait_for_timeout(400)
+    finally:
+        page.remove_listener("response", _on_response)
+    return uploaded, errors
 
 
 def replace_img_urls(body_html: str, originals: list[str], uploaded: list[str]) -> str:
     for src, dst in zip(originals, uploaded):
-        body_html = body_html.replace(f'src="{src}"', f'src="{dst}"')
+        if dst:
+            body_html = body_html.replace(f'src="{src}"', f'src="{dst}"')
     return body_html
 
 
@@ -288,11 +318,24 @@ def native_set_input(page, selector: str, value: str) -> bool:
 
 
 def clear_editor(page) -> None:
-    """彻底清空 Quill 编辑器：文本用 Ctrl+A/Backspace，图片 blot 逐个点选后 Delete。"""
+    """彻底清空 Quill 编辑器：用 Range 全选 + execCommand('delete')，可同时删除文本与图片 blot。"""
     page.locator(EDITOR_SEL).click(timeout=10000)
-    page.keyboard.press("ControlOrMeta+A")
-    page.keyboard.press("Backspace")
-    page.wait_for_timeout(300)
+    page.evaluate(
+        """(sel) => {
+            const el = document.querySelector(sel);
+            if (!el) return;
+            el.focus();
+            const r = document.createRange();
+            r.selectNodeContents(el);
+            const s = window.getSelection();
+            s.removeAllRanges();
+            s.addRange(r);
+            document.execCommand('delete');
+        }""",
+        EDITOR_SEL,
+    )
+    page.wait_for_timeout(500)
+    # 兜底：若仍有残留图片 blot，逐个点选删除
     for _ in range(200):
         imgs = page.locator(f"{EDITOR_SEL} img")
         if imgs.count() == 0:
@@ -398,16 +441,21 @@ def open_article_for_edit(page, article_url: str, title: str) -> None:
     page.wait_for_timeout(3000)
 
     items = page.locator(".item")
-    key = title[:18]
-    target = None
+    key = title[:36]
+    candidates = []
     for i in range(items.count()):
         item = items.nth(i)
-        if key in item.inner_text() or (article_url and article_url in item.inner_html()):
-            target = item
-            break
-    if target is None:
+        try:
+            if (title in item.inner_text()) or (article_url and article_url in item.inner_html()) or (
+                len(title) >= 24 and key in item.inner_text()
+            ):
+                candidates.append(item)
+        except Exception:
+            continue
+    if not candidates:
         raise RuntimeError(f"未在「已发布」列表中找到文章: {title[:40]}")
 
+    target = candidates[0]
     target.hover(timeout=8000)
     target.locator(".edit").filter(has_text="修改").first.click(timeout=8000)
     page.wait_for_timeout(1500)
@@ -417,7 +465,7 @@ def open_article_for_edit(page, article_url: str, title: str) -> None:
 
     actual = page.locator(TITLE_SEL).input_value()
     if actual != title:
-        raise RuntimeError(f"修改模式载入的标题不匹配: {actual[:60]!r} != {title[:60]!r}")
+        raise RuntimeError(f"修改模式载入的标题不匹配（候选 {len(candidates)} 个）: {actual[:60]!r} != {title[:60]!r}")
     print("EDIT_MODE: 已载入待修改文章", flush=True)
 
 
@@ -566,14 +614,25 @@ def main() -> int:
             uploaded_urls: list[str] = []
             if originals and not args.no_upload:
                 mapping = download_images(originals, out / "assets")
-                uploaded_urls = upload_images(page, [mapping[u] for u in originals if u in mapping])
+                local_paths = [mapping[u] for u in originals if u in mapping]
+                uploaded_urls, upload_errors = upload_images(page, local_paths)
+                # 若部分原图未下载成功，补齐空位保证与原图顺序一致
+                if len(uploaded_urls) < len(originals):
+                    uploaded_urls += [""] * (len(originals) - len(uploaded_urls))
                 body_html = replace_img_urls(body_html, originals, uploaded_urls)
+                ok_count = sum(1 for u in uploaded_urls if u)
                 report["image_upload"] = {
-                    "downloaded": len(mapping), "uploaded": len(uploaded_urls),
-                    "failed": len(originals) - len(uploaded_urls),
-                    "urls": uploaded_urls,
+                    "downloaded": len(mapping), "uploaded": ok_count,
+                    "failed": len(originals) - ok_count,
+                    "urls": [u for u in uploaded_urls if u],
+                    "errors": upload_errors,
                 }
                 (out / "article.html").write_text(body_html, encoding="utf-8")
+                if report["image_upload"]["failed"] > 0:
+                    report["status"] = "image_failed"
+                    (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+                    print(f"STATUS: image_failed (下载={len(mapping)}, 上传成功={ok_count}, 失败={report['image_upload']['failed']})，未发布以避免产生坏图文章。", flush=True)
+                    return 7
             else:
                 report["image_upload"] = {"skipped": True, "count": len(originals)}
 
@@ -614,10 +673,20 @@ def main() -> int:
                 final_url = args.update
                 page.goto(final_url, wait_until="domcontentloaded", timeout=90000)
                 page.wait_for_timeout(5000)
-                content = page.content()
-                found = len([u for u in uploaded_urls if u in content])
-                ok = found == len(uploaded_urls) if uploaded_urls else True
-                report["image_verify"] = {"expected": len(uploaded_urls), "found": found}
+                valid_urls = [u for u in uploaded_urls if u]
+                img_check = page.evaluate(
+                    """() => {
+                        const c = document.documentElement.outerHTML;
+                        const imgs = [...document.querySelectorAll('img')].filter(i => {
+                            const s = i.getAttribute('src') || '';
+                            return s.includes('article-images.zsxq.com')
+                                && !!(i.offsetWidth || i.offsetHeight || i.getClientRects().length);
+                        });
+                        return {visible: imgs.length, placeholder: c.includes('disableDownload')};
+                    }"""
+                )
+                ok = (not img_check["placeholder"]) and img_check["visible"] >= len(valid_urls)
+                report["image_verify"] = {"expected": len(valid_urls), **img_check}
             else:
                 ok, final_url = wait_published(page)
 

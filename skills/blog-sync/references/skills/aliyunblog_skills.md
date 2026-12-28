@@ -17,7 +17,7 @@ tags: [aliyun, developer.aliyun.com, cnblogs, markdown, publish, playwright, bro
 
 ```bash
 cd C:/MyHomework/Study/Sync-blog
-PY="C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/python.exe"
+PY="<带 yaml/bs4/playwright 的 Python 解释器>"
 
 # 正式发布（默认）
 PYTHONUTF8=1 $PY tools/aliyun_sync.py "https://www.cnblogs.com/lulight/p/<文章ID>"
@@ -116,3 +116,6 @@ outputs/aliyun/aliyun_probe.json   页面 DOM 探测结果
 | `/p/23875507` 【Azure Service Fabric】不删除应用停止单个服务 | https://developer.aliyun.com/article/1794217 | v1.0，标题 52 字、正文 6080 字符、9 标题、35 内联 code、3 表格、2 图全部保留；等待 39s 重新登录；**大文章触发「继续发布」确认弹窗，脚本自动点掉**；状态「审核中」 |
 | `/p/23909790` 【Azure Service Bus】Java SDK PeekLock SNAT 端口耗尽 | https://developer.aliyun.com/article/1795868 | v1.0，标题 65 字、正文 4030 字符、9 标题、1 代码块 460 字符、1 表格、1 图全保留；**大文章连续触发 10 次「确认」弹窗，脚本关键词覆盖自动点掉**；状态「审核中」 |
 | `/p/23950792` App Service for Windows CVE-2026-142748 核验修复 | （未完成，待人工滑块） | v1.1，标题 76 字、正文 4409 字符、7 标题、1 代码块、1 表格、4 图已填；点发布弹**滑块安全验证**，脚本正确检测并停下等待 300s 但无人完成，超时终止；草稿已保存。此案例促成 v1.1 滑块检测与 putDraft 排除修复 |
+| `/p/24060308` 【Azure 服务】什么是 Azure Resource Manager？ | https://developer.aliyun.com/article/1804576 | 2026-12-23，预检失效 → 等待 228s 人工登录后自动继续 → 点「发布文章」仍弹「请完成安全验证」滑块，脚本注入横幅保留可见浏览器等人工拖动，完成后检测到成功页；状态「审核中」正常 |
+
+**2026-12-23 实战规则**：登录成功 ≠ 无人工卡点。登录等待与发布阶段滑块等待是两段独立的人工验证，脚本进入每段时都要**即时输出**「等待用户手动完成验证：请在浏览器窗口中登录/拖动滑块，完成后脚本自动继续」，不要静默轮询或等最终报告才披露；`--login-wait` 同时覆盖两段等待（自动模式由 `BLOGSYNC_LOGIN_WAIT` 下发）。

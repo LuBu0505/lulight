@@ -79,7 +79,8 @@ def detect(page, ctx, p):
         except Exception:
             pass
         login_text = any(k in body for k in
-                         ("扫码登录", "微信扫一扫", "扫描二维码登录", "登录微信公众平台"))
+                         ("扫码登录", "微信扫一扫", "扫描二维码登录", "登录微信公众平台",
+                          "请重新登录", "请重新登陆"))
         logged = (not on_login) and (not login_text) and "mp.weixin.qq.com" in url
         detail["on_login"] = on_login or login_text
         detail["body_head"] = body[:120]

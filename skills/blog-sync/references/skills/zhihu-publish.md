@@ -22,7 +22,7 @@ tags: [zhihu, cnblogs, publish, blog, playwright, sync]
 
 ```bash
 cd C:/MyHomework/Study/Sync-blog
-PY="C:/Users/lubu0/.workbuddy/binaries/python/envs/default/Scripts/python.exe"
+PY="<带 yaml/bs4/playwright 的 Python 解释器>"
 
 # 发布（默认）
 $PY tools/zhihu_publish.py "https://www.cnblogs.com/lulight/p/文章ID"
